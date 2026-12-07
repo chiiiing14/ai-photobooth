@@ -84,7 +84,7 @@
     .mode-title { font-size: 1.25rem; font-weight: bold; margin-bottom: 8px; }
     .mode-desc { font-size: 0.9rem; color: #b0b0cc; line-height: 1.4; }
 
-    /* 2. 拍攝畫面區（支援手機與電腦等比例預覽） */
+    /* 2. 拍攝畫面區（統一維持 4:3 標準拍貼比例，所見即所得） */
     .camera-wrapper {
       position: relative;
       width: 100%;
@@ -95,12 +95,6 @@
       overflow: hidden;
       background: #000;
       box-shadow: 0 8px 25px rgba(0,0,0,0.6);
-    }
-    @media (max-width: 600px) {
-      .camera-wrapper {
-        aspect-ratio: 3 / 4;
-        max-height: 70vh;
-      }
     }
     video {
       width: 100%;
@@ -408,10 +402,10 @@
   <!-- ================= 步驟 3：自選相框、自由編輯貼紙文案與 ibon 列印 ================= -->
   <section id="step3" class="step-section">
     <div class="result-layout">
-      <!-- 左側：四格相片成品預覽（可直接拖曳貼紙） -->
+      <!-- 左側：四格相片成品預覽（標準 4:3 四格比例，高度 1830） -->
       <div class="preview-panel">
         <div class="drag-hint">💡 提示：按住相片上的 Q 版貼紙可自由拖曳位置</div>
-        <canvas id="finalStripCanvas" width="600" height="1650"></canvas>
+        <canvas id="finalStripCanvas" width="600" height="1830"></canvas>
         <div class="btn-group" style="margin-top:12px;">
           <button class="btn-secondary" onclick="retakePhotos()">🔄 重新拍攝</button>
           <button class="btn-primary" onclick="downloadFinalPhoto()">⬇ 下載拍貼成品</button>
@@ -479,9 +473,6 @@
     </div>
   </section>
 
-  <!-- 隱藏畫布用於處理單張拍攝影像 -->
-  <canvas id="hiddenProcessCanvas" style="display:none;"></canvas>
-
   <!-- 引入 MediaPipe Tasks Vision -->
   <script type="module">
     import {
@@ -494,14 +485,14 @@
     let currentMode = "free";
     let currentFrame = "white";
     let activePoseSequence = [];
-    let cachedPhotoImages = [];
+    let cachedPhotoCanvases = []; // 直接儲存已裁切好的標準 4:3 Canvas，絕無變形或尺寸落差
     let isShooting = false;
     let lastVideoTime = -1;
     let stickerIndex = 0;
     let captionIndex = 0;
 
     // 貼紙位置、大小與拖曳狀態
-    let stickerPos = { x: 405, y: 1275, size: 180, visible: true };
+    let stickerPos = { x: 405, y: 1455, size: 180, visible: true };
     let isDraggingSticker = false;
     let dragOffset = { x: 0, y: 0 };
 
@@ -684,7 +675,7 @@
     window.startFourShotSequence = async function() {
       if (isShooting) return;
       isShooting = true;
-      cachedPhotoImages = [];
+      cachedPhotoCanvases = [];
       document.getElementById("startShootBtn").disabled = true;
       document.getElementById("rerollPoseBtn").disabled = true;
 
@@ -722,7 +713,7 @@
       });
     }
 
-    // 依照攝影機真實解析度原比例擷取（徹底解決手機與筆電比例變扁問題）
+    // 核心修正：直接從 <video> 來源精準計算「所見即所得 4:3 等比例置中裁切」存入獨立離屏畫布
     function captureSingleFrame() {
       return new Promise((resolve) => {
         const flash = document.getElementById("flashEffect");
@@ -732,28 +723,42 @@
         const vw = video.videoWidth || 640;
         const vh = video.videoHeight || 480;
 
-        const pCanvas = document.getElementById("hiddenProcessCanvas");
-        pCanvas.width = vw;
-        pCanvas.height = vh;
-        const pCtx = pCanvas.getContext("2d");
+        // 目標輸出單格為標準 4:3 (1040 x 780 高畫質)
+        const targetW = 1040;
+        const targetH = 780;
+        const targetRatio = targetW / targetH;
+        const videoRatio = vw / vh;
 
-        pCtx.save();
-        pCtx.translate(vw, 0);
-        pCtx.scale(-1, 1);
-        pCtx.drawImage(video, 0, 0, vw, vh);
-        pCtx.restore();
+        let sx = 0, sy = 0, sWidth = vw, sHeight = vh;
+        if (videoRatio > targetRatio) {
+          // 鏡頭較寬（例如 16:9 寬螢幕筆電）：等比例裁切左右兩側
+          sWidth = vh * targetRatio;
+          sx = (vw - sWidth) / 2;
+        } else {
+          // 鏡頭較長（例如手機直立螢幕）：等比例裁切上下兩端
+          sHeight = vw / targetRatio;
+          sy = (vh - sHeight) / 2;
+        }
 
-        const img = new Image();
-        img.onload = () => {
-          cachedPhotoImages.push(img);
-          resolve();
-        };
-        img.src = pCanvas.toDataURL("image/png");
+        const frameCanvas = document.createElement("canvas");
+        frameCanvas.width = targetW;
+        frameCanvas.height = targetH;
+        const fCtx = frameCanvas.getContext("2d");
+
+        // 水平鏡像翻轉並等比例繪入標準 4:3 畫布
+        fCtx.save();
+        fCtx.translate(targetW, 0);
+        fCtx.scale(-1, 1);
+        fCtx.drawImage(video, sx, sy, sWidth, sHeight, 0, 0, targetW, targetH);
+        fCtx.restore();
+
+        cachedPhotoCanvases.push(frameCanvas);
+        resolve();
       });
     }
 
     function processFinalResult() {
-      stickerPos = { x: 405, y: 1275, size: 180, visible: true };
+      stickerPos = { x: 405, y: 1455, size: 180, visible: true };
       document.getElementById("stickerSizeSlider").value = 180;
       document.getElementById("ibonFeedbackBanner").style.display = "none";
 
@@ -1021,23 +1026,7 @@
       renderFinalStrip();
     };
 
-    // 等比例置中裁切繪圖（模擬 CSS object-fit: cover，確保人臉比例絕不變扁）
-    function drawImageCover(ctx, img, dx, dy, dWidth, dHeight) {
-      const imgRatio = img.width / img.height;
-      const targetRatio = dWidth / dHeight;
-      let sx = 0, sy = 0, sWidth = img.width, sHeight = img.height;
-
-      if (imgRatio > targetRatio) {
-        sWidth = img.height * targetRatio;
-        sx = (img.width - sWidth) / 2;
-      } else {
-        sHeight = img.width / targetRatio;
-        sy = (img.height - sHeight) / 2;
-      }
-
-      ctx.drawImage(img, sx, sy, sWidth, sHeight, dx, dy, dWidth, dHeight);
-    }
-
+    // 繪製標準 4:3 四格相片成品（520 x 390 嚴格對應 4:3，100% 零變形）
     window.renderFinalStrip = function() {
       const canvas = document.getElementById("finalStripCanvas");
       const ctx = canvas.getContext("2d");
@@ -1046,16 +1035,16 @@
       ctx.fillStyle = style.bg;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-      cachedPhotoImages.forEach((img, index) => {
-        const yPos = 40 + index * 365;
+      cachedPhotoCanvases.forEach((frameCanvas, index) => {
+        const yPos = 40 + index * 410;
         ctx.save();
         ctx.filter = style.filter;
-        drawImageCover(ctx, img, 40, yPos, 520, 345);
+        ctx.drawImage(frameCanvas, 40, yPos, 520, 390);
         ctx.restore();
 
         ctx.strokeStyle = style.border;
         ctx.lineWidth = 3;
-        ctx.strokeRect(40, yPos, 520, 345);
+        ctx.strokeRect(40, yPos, 520, 390);
       });
 
       if (stickerPos.visible) {
@@ -1076,12 +1065,12 @@
       ctx.fillStyle = style.text;
       ctx.font = "bold 28px 'Microsoft JhengHei', sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText(caption, canvas.width / 2, 1545);
+      ctx.fillText(caption, canvas.width / 2, 1725);
 
       ctx.fillStyle = style.sub;
       ctx.font = "18px sans-serif";
       const dateStr = new Date().toLocaleDateString("zh-TW");
-      ctx.fillText(`AI-BOOTH // ${dateStr}`, canvas.width / 2, 1595);
+      ctx.fillText(`AI-BOOTH // ${dateStr}`, canvas.width / 2, 1775);
     };
 
     window.updateStickerSize = function(val) {
@@ -1158,7 +1147,6 @@
       renderFinalStrip();
     };
 
-    // 下載最終四格拍貼成品
     window.downloadFinalPhoto = function() {
       const canvas = document.getElementById("finalStripCanvas");
       const link = document.createElement("a");
@@ -1167,7 +1155,6 @@
       link.click();
     };
 
-    // 一鍵下載拍貼成品並自動開啟 ibon 雲端列印網頁
     window.exportAndOpenIbon = function() {
       downloadFinalPhoto();
       document.getElementById("ibonFeedbackBanner").style.display = "block";
